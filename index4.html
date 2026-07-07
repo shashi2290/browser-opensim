@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>OpenSim Accurate Viewer</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, sans-serif;
+            background: #e0e0e0;
+            overflow: hidden;
+        }
+
+        #container {
+            width: 100vw;
+            height: 100vh;
+        }
+
+        #canvas {
+            width: 100%;
+            height: 100%;
+            display: block;
+        }
+
+        #controls {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            background: rgba(255, 255, 255, 0.9);
+            padding: 15px;
+            border-radius: 8px;
+            width: 280px;
+            z-index: 10;
+        }
+
+        .control-group {
+            margin-bottom: 10px;
+        }
+
+        input[type="file"] {
+            width: 100%;
+        }
+
+        #data-panel {
+            position: absolute;
+            top: 20px;
+            right: 20px;
+            bottom: 20px;
+            width: 300px;
+            background: rgba(255, 255, 255, 0.95);
+            border-radius: 8px;
+            display: flex;
+            flex-direction: column;
+            z-index: 10;
+            font-size: 12px;
+            font-family: 'Consolas', monospace;
+        }
+
+        #data-header {
+            padding: 15px;
+            border-bottom: 1px solid #ccc;
+            font-weight: bold;
+        }
+
+        #data-content {
+            flex: 1;
+            overflow-y: auto;
+            padding: 10px;
+        }
+
+        .row {
+            display: flex;
+            justify-content: space-between;
+            border-bottom: 1px solid #eee;
+            padding: 4px 0;
+        }
+
+        .val {
+            color: #0066cc;
+            font-weight: bold;
+        }
+    </style>
+</head>
+
+<body>
+    <div id="container">
+        <canvas id="canvas"></canvas>
+        <div id="controls">
+            <h3>⚙️ Controls</h3>
+            <div class="control-group"><input type="file" id="fileInput" accept=".glb"></div>
+            <div class="control-group"><button id="playBtn">▶ Play</button></div>
+            <div class="control-group">Time: <span id="timeVal">0.00</span>s</div>
+            <div class="control-group"><input type="range" id="timeSlider" step="0.01" style="width:100%"></div>
+        </div>
+        <div id="data-panel">
+            <div id="data-header">📊 Exact OpenSim Data</div>
+            <div id="data-content">Load model...</div>
+        </div>
+    </div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+
+    <script>
+        let scene, camera, renderer, mixer, clock, model;
+        let osimData = null; // Stores the raw table
+        let isPlaying = false;
+        let duration = 0;
+
+        function init() {
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color("#f0f0f5");
+            camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 100);
+            camera.position.set(2, 1.5, 3);
+
+            renderer = new THREE.WebGLRenderer({ canvas: document.getElementById('canvas'), antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+
+            scene.add(new THREE.HemisphereLight(0xffffff, 0x444444));
+            scene.add(new THREE.GridHelper(10, 10));
+            new THREE.OrbitControls(camera, renderer.domElement);
+
+            clock = new THREE.Clock();
+
+            document.getElementById('fileInput').addEventListener('change', loadModel);
+            document.getElementById('playBtn').addEventListener('click', togglePlay);
+            document.getElementById('timeSlider').addEventListener('input', onSeek);
+
+            animate();
+        }
+
+        function loadModel(e) {
+            const file = e.target.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.readAsArrayBuffer(file);
+            reader.onload = (event) => {
+                new THREE.GLTFLoader().parse(event.target.result, '', (gltf) => {
+                    if (model) scene.remove(model);
+                    model = gltf.scene;
+                    scene.add(model);
+
+                    // 1. EXTRACT RAW DATA
+                    if (gltf.asset && gltf.asset.extras && gltf.asset.extras.osimMotionData) {
+                        osimData = gltf.asset.extras.osimMotionData;
+                        console.log("Loaded embedded OpenSim Data:", osimData);
+                        setupDataPanel();
+                    } else {
+                        document.getElementById('data-content').innerHTML = "No embedded motion data found.";
+                    }
+
+                    // 2. SETUP ANIMATION
+                    if (gltf.animations.length) {
+                        mixer = new THREE.AnimationMixer(model);
+                        const action = mixer.clipAction(gltf.animations[0]);
+                        action.play();
+                        duration = gltf.animations[0].duration;
+                        document.getElementById('timeSlider').max = duration;
+                    }
+                });
+            };
+        }
+
+        function setupDataPanel() {
+            const container = document.getElementById('data-content');
+            container.innerHTML = "";
+            // Skip index 0 (time)
+            for (let i = 1; i < osimData.column_names.length; i++) {
+                const name = osimData.column_names[i];
+                const div = document.createElement('div');
+                div.className = 'row';
+                div.innerHTML = `<span>${name}</span> <span id="val-${i}" class="val">0.00</span>`;
+                container.appendChild(div);
+            }
+        }
+
+        function updateDataPanel(time) {
+            if (!osimData) return;
+
+            // Find closest frame index (simple sampling)
+            // Assuming time is column 0
+            const times = osimData.rows.map(r => r[0]);
+            let frameIdx = 0;
+
+            // Binary search or simple loop to find time index
+            for (let i = 0; i < times.length; i++) {
+                if (times[i] >= time) {
+                    frameIdx = i;
+                    break;
+                }
+            }
+
+            // Update DOM
+            const row = osimData.rows[frameIdx];
+            if (row) {
+                for (let i = 1; i < row.length; i++) {
+                    const el = document.getElementById(`val-${i}`);
+                    if (el) el.innerText = row[i].toFixed(3);
+                }
+            }
+
+            document.getElementById('timeVal').innerText = time.toFixed(2);
+            if (isPlaying) document.getElementById('timeSlider').value = time;
+        }
+
+        function togglePlay() {
+            isPlaying = !isPlaying;
+            document.getElementById('playBtn').innerText = isPlaying ? "⏸ Pause" : "▶ Play";
+        }
+
+        function onSeek(e) {
+            if (mixer) {
+                const t = parseFloat(e.target.value);
+                mixer.setTime(t);
+                updateDataPanel(t);
+            }
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            if (mixer) {
+                if (isPlaying) mixer.update(clock.getDelta());
+                // Handle looping manually for data panel sync
+                const t = mixer.time % duration;
+                updateDataPanel(t);
+            }
+            renderer.render(scene, camera);
+        }
+
+        init();
+    </script>
+</body>
+
+</html>

@@ -1,0 +1,549 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Motion Capture 3D Viewer</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: linear-gradient(135deg, #1e3c72 0%, #2a5298 100%);
+            overflow: hidden;
+        }
+
+        #container {
+            width: 100vw;
+            height: 100vh;
+            position: relative;
+        }
+
+        #controls {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            background: rgba(0, 0, 0, 0.8);
+            padding: 20px;
+            border-radius: 12px;
+            color: white;
+            z-index: 100;
+            max-width: 320px;
+            backdrop-filter: blur(10px);
+        }
+
+        h2 {
+            margin: 0 0 15px 0;
+            font-size: 18px;
+            color: #4fc3f7;
+        }
+
+        .control-group {
+            margin-bottom: 15px;
+        }
+
+        label {
+            display: block;
+            margin-bottom: 5px;
+            font-size: 13px;
+            color: #aaa;
+        }
+
+        input[type="range"] {
+            width: 100%;
+            margin: 5px 0;
+        }
+
+        button {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            border: none;
+            color: white;
+            padding: 10px 20px;
+            border-radius: 6px;
+            cursor: pointer;
+            margin: 5px 5px 5px 0;
+            font-size: 13px;
+            transition: transform 0.2s;
+        }
+
+        button:hover {
+            transform: scale(1.05);
+        }
+
+        button:active {
+            transform: scale(0.95);
+        }
+
+        .info {
+            font-size: 12px;
+            color: #888;
+            margin-top: 10px;
+        }
+
+        #fileInput {
+            display: none;
+        }
+
+        .file-label {
+            background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%);
+            padding: 10px 20px;
+            border-radius: 6px;
+            cursor: pointer;
+            display: inline-block;
+            font-size: 13px;
+            transition: transform 0.2s;
+        }
+
+        .file-label:hover {
+            transform: scale(1.05);
+        }
+
+        #stats {
+            position: absolute;
+            top: 20px;
+            right: 20px;
+            background: rgba(0, 0, 0, 0.8);
+            padding: 15px;
+            border-radius: 12px;
+            color: white;
+            font-size: 12px;
+            z-index: 100;
+            backdrop-filter: blur(10px);
+        }
+    </style>
+</head>
+
+<body>
+    <div id="container"></div>
+
+    <div id="controls">
+        <h2>🎬 Motion Capture Viewer</h2>
+
+        <div class="control-group">
+            <label for="fileInput" class="file-label">📁 Load JSON Data</label>
+            <input type="file" id="fileInput" accept=".json">
+        </div>
+
+        <div class="control-group">
+            <label>Frame: <span id="frameDisplay">1</span> / <span id="totalFrames">0</span></label>
+            <input type="range" id="frameSlider" min="0" max="100" value="0" step="1">
+        </div>
+
+        <div class="control-group">
+            <label>Playback Speed: <span id="speedDisplay">1.0</span>x</label>
+            <input type="range" id="speedSlider" min="0.1" max="3" value="1" step="0.1">
+        </div>
+
+        <div class="control-group">
+            <button id="playBtn">▶️ Play</button>
+            <button id="pauseBtn">⏸️ Pause</button>
+            <button id="resetBtn">🔄 Reset</button>
+        </div>
+
+        <div class="control-group">
+            <label>
+                <input type="checkbox" id="showMarkers" checked> Show Markers
+            </label>
+            <label>
+                <input type="checkbox" id="showBones" checked> Show Bones
+            </label>
+            <label>
+                <input type="checkbox" id="showGrid" checked> Show Grid
+            </label>
+        </div>
+
+        <div class="info">
+            💡 Use mouse to rotate, scroll to zoom
+        </div>
+    </div>
+
+    <div id="stats">
+        <div>Status: <span id="status">Ready</span></div>
+        <div>Markers: <span id="markerCount">0</span></div>
+        <div>FPS: <span id="fps">0</span></div>
+    </div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.152.2/examples/js/loaders/FontLoader.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.152.2/examples/js/geometries/TextGeometry.js"></script>
+
+    <script>
+        let scene, camera, renderer, controls;
+        let markerMeshes = {};
+        let boneMeshes = [];
+        let gridHelper;
+        let motionData = null;
+        let currentFrame = 0;
+        let isPlaying = false;
+        let playbackSpeed = 1.0;
+        let lastTime = 0;
+        let frameCount = 0;
+        let lastFpsUpdate = 0;
+
+        // Bone connections for human skeleton
+        const boneConnections = [
+            // Head
+            ['nose', 'left_eye'], ['nose', 'right_eye'],
+            ['left_eye', 'left_ear'], ['right_eye', 'right_ear'],
+            ['nose', 'mouth_left'], ['nose', 'mouth_right'],
+
+            // Torso
+            ['left_shoulder', 'right_shoulder'],
+            ['left_shoulder', 'left_hip'], ['right_shoulder', 'right_hip'],
+            ['left_hip', 'right_hip'],
+
+            // Left arm
+            ['left_shoulder', 'left_elbow'],
+            ['left_elbow', 'left_wrist'],
+            ['left_wrist', 'left_thumb'],
+            ['left_wrist', 'left_index'],
+            ['left_wrist', 'left_pinky'],
+
+            // Right arm
+            ['right_shoulder', 'right_elbow'],
+            ['right_elbow', 'right_wrist'],
+            ['right_wrist', 'right_thumb'],
+            ['right_wrist', 'right_index'],
+            ['right_wrist', 'right_pinky'],
+
+            // Left leg
+            ['left_hip', 'left_knee'],
+            ['left_knee', 'left_ankle'],
+            ['left_ankle', 'left_heel'],
+            ['left_ankle', 'left_foot_index'],
+
+            // Right leg
+            ['right_hip', 'right_knee'],
+            ['right_knee', 'right_ankle'],
+            ['right_ankle', 'right_heel'],
+            ['right_ankle', 'right_foot_index']
+        ];
+
+        function mapOpenSimToThree(vec) {
+                // OpenSim: Y-Up, X-Forward, Z-Right
+                // Three.js: Y-Up, Z-Forward, X-Right
+                // To align: 
+                // Three.js X = OpenSim Z
+                // Three.js Y = OpenSim Y
+                // Three.js Z = OpenSim X
+                return new THREE.Vector3(vec.z, vec.y, vec.x);
+            }
+
+        function init() {
+            // Scene
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x1a1a2e);
+            scene.fog = new THREE.Fog(0x1a1a2e, 1000, 5000);
+
+            // Camera
+            camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 1, 10000);
+            camera.position.set(800, 600, 1200);
+            camera.lookAt(0, 200, 0);
+
+            // Axes Helper with Text Labels
+            // var color = new THREE.Color();
+            // color.setRGB(255, 250, 250);
+            // var textMaterial = new THREE.MeshBasicMaterial({ color: color });
+            // var text = new THREE.()
+            const axis = new THREE.AxesHelper(2000);
+
+            // text.position.x = axis.geometry.vertices[1].x;
+            // text.position.y = axis.geometry.vertices[1].y;
+            // text.position.z = axis.geometry.vertices[1].z;
+            // text.rotation = camera.rotation;
+            scene.add(axis);
+
+            // const size = 10;
+            // const divisions = 10;
+            // const gridHelper = new THREE.GridHelper(size, divisions);
+            // scene.add(gridHelper);
+
+            // Renderer
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.shadowMap.enabled = true;
+            document.getElementById('container').appendChild(renderer.domElement);
+
+            // Lights
+            const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+            scene.add(ambientLight);
+
+            const dirLight1 = new THREE.DirectionalLight(0xffffff, 0.8);
+            dirLight1.position.set(500, 800, 500);
+            dirLight1.castShadow = true;
+            scene.add(dirLight1);
+
+            const dirLight2 = new THREE.DirectionalLight(0x4fc3f7, 0.4);
+            dirLight2.position.set(-500, 400, -500);
+            scene.add(dirLight2);
+
+            const pointLight = new THREE.PointLight(0xf5576c, 0.5);
+            pointLight.position.set(0, 400, 0);
+            scene.add(pointLight);
+
+            // Grid
+            gridHelper = new THREE.GridHelper(2000, 20, 0x444444, 0x222222);
+            gridHelper.position.y = -800;
+            scene.add(gridHelper);
+
+            // Basic orbital controls
+            setupControls();
+
+            // Load embedded data
+            loadEmbeddedData();
+
+            // Event listeners
+            setupEventListeners();
+
+            // Animation loop
+            animate();
+        }
+
+        function setupControls() {
+            let isDragging = false;
+            let previousMousePosition = { x: 0, y: 0 };
+            let rotation = { x: 0, y: 0 };
+
+            renderer.domElement.addEventListener('mousedown', (e) => {
+                isDragging = true;
+                previousMousePosition = { x: e.clientX, y: e.clientY };
+            });
+
+            renderer.domElement.addEventListener('mousemove', (e) => {
+                if (isDragging) {
+                    const deltaX = e.clientX - previousMousePosition.x;
+                    const deltaY = e.clientY - previousMousePosition.y;
+
+                    rotation.y += deltaX * 0.005;
+                    rotation.x += deltaY * 0.005;
+
+                    camera.position.x = 1200 * Math.sin(rotation.y) * Math.cos(rotation.x);
+                    camera.position.y = 600 + 1200 * Math.sin(rotation.x);
+                    camera.position.z = 1200 * Math.cos(rotation.y) * Math.cos(rotation.x);
+                    camera.lookAt(0, 200, 0);
+
+                    previousMousePosition = { x: e.clientX, y: e.clientY };
+                }
+            });
+
+            renderer.domElement.addEventListener('mouseup', () => {
+                isDragging = false;
+            });
+
+            renderer.domElement.addEventListener('wheel', (e) => {
+                e.preventDefault();
+                const zoomSpeed = 50;
+                const direction = camera.position.clone().sub(new THREE.Vector3(0, 200, 0)).normalize();
+                camera.position.sub(direction.multiplyScalar(e.deltaY * zoomSpeed * 0.01));
+            });
+        }
+
+        function loadEmbeddedData() {
+            const embedded = {
+                "metadata": { "NumFrames": 2, "NumMarkers": 33 },
+                "markers": ["nose", "left_eye_inner", "left_eye", "left_eye_outer", "right_eye_inner", "right_eye", "right_eye_outer", "left_ear", "right_ear", "mouth_left", "mouth_right", "left_shoulder", "right_shoulder", "left_elbow", "right_elbow", "left_wrist", "right_wrist", "left_pinky", "right_pinky", "left_index", "right_index", "left_thumb", "right_thumb", "left_hip", "right_hip", "left_knee", "right_knee", "left_ankle", "right_ankle", "left_heel", "right_heel", "left_foot_index", "right_foot_index"],
+                "frames": [{ "frame": 1, "time": 0, "markers": { "nose": { "x": 22.97, "y": 563.81, "z": -189.72 }, "left_eye_inner": { "x": 20.83, "y": 596.1, "z": -177.52 }, "left_eye": { "x": 13.13, "y": 599, "z": -172.9 }, "left_eye_outer": { "x": -20.95, "y": 602.42, "z": -153.67 }, "right_eye_inner": { "x": 37.86, "y": 595.81, "z": -176.08 }, "right_eye": { "x": 45.18, "y": 597.04, "z": -172.09 }, "right_eye_outer": { "x": 41.03, "y": 598.02, "z": -163.07 }, "left_ear": { "x": -30.45, "y": 599.22, "z": -121.68 }, "right_ear": { "x": 27.73, "y": 600.7, "z": -120.23 }, "mouth_left": { "x": -1.85, "y": 535.14, "z": -167.17 }, "mouth_right": { "x": 20.06, "y": 533.42, "z": -166.1 }, "left_shoulder": { "x": -209.63, "y": 449.17, "z": -3.82 }, "right_shoulder": { "x": 114.53, "y": 456.83, "z": -32.84 }, "left_elbow": { "x": -326.26, "y": 207.82, "z": 95.28 }, "right_elbow": { "x": 296.23, "y": 208.37, "z": 179.15 }, "left_wrist": { "x": -295.59, "y": 6.85, "z": -23.09 }, "right_wrist": { "x": 319.01, "y": -1.75, "z": 127.34 }, "left_pinky": { "x": -306.59, "y": -46.61, "z": -43.12 }, "right_pinky": { "x": 339.11, "y": -63.22, "z": 119.85 }, "left_index": { "x": -287.3, "y": -33.55, "z": -65.59 }, "right_index": { "x": 314.67, "y": -54.07, "z": 90.29 }, "left_thumb": { "x": -274.06, "y": -13.71, "z": -64.15 }, "right_thumb": { "x": 300.12, "y": -35.31, "z": 88.72 }, "left_hip": { "x": -115.02, "y": 2.38, "z": 4.4 }, "right_hip": { "x": 103.01, "y": -2.17, "z": -3.96 }, "left_knee": { "x": -121.66, "y": -201.16, "z": -177.04 }, "right_knee": { "x": 132.03, "y": -280.61, "z": -27.79 }, "left_ankle": { "x": -152.07, "y": -487.87, "z": -65.35 }, "right_ankle": { "x": 247.72, "y": -615.33, "z": 104.56 }, "left_heel": { "x": -153.99, "y": -533.7, "z": -19.78 }, "right_heel": { "x": 324.09, "y": -692.33, "z": 97.83 }, "left_foot_index": { "x": -40.27, "y": -666.64, "z": -224.64 }, "right_foot_index": { "x": 313.86, "y": -745.36, "z": -53.34 } } }, { "frame": 2, "time": 0.011, "markers": { "nose": { "x": 22.97, "y": 563.81, "z": -189.72 }, "left_eye_inner": { "x": 20.83, "y": 596.1, "z": -177.52 }, "left_eye": { "x": 13.13, "y": 599, "z": -172.9 }, "left_eye_outer": { "x": -20.95, "y": 602.42, "z": -153.67 }, "right_eye_inner": { "x": 37.86, "y": 595.81, "z": -176.08 }, "right_eye": { "x": 45.18, "y": 597.04, "z": -172.09 }, "right_eye_outer": { "x": 41.03, "y": 598.02, "z": -163.07 }, "left_ear": { "x": -30.45, "y": 599.22, "z": -121.68 }, "right_ear": { "x": 27.73, "y": 600.7, "z": -120.23 }, "mouth_left": { "x": -1.85, "y": 535.14, "z": -167.17 }, "mouth_right": { "x": 20.06, "y": 533.42, "z": -166.1 }, "left_shoulder": { "x": -209.63, "y": 449.17, "z": -3.82 }, "right_shoulder": { "x": 114.53, "y": 456.83, "z": -32.84 }, "left_elbow": { "x": -326.26, "y": 207.82, "z": 95.28 }, "right_elbow": { "x": 296.23, "y": 208.37, "z": 179.15 }, "left_wrist": { "x": -295.59, "y": 6.85, "z": -23.09 }, "right_wrist": { "x": 319.01, "y": -1.75, "z": 127.34 }, "left_pinky": { "x": -306.59, "y": -46.61, "z": -43.12 }, "right_pinky": { "x": 339.11, "y": -63.22, "z": 119.85 }, "left_index": { "x": -287.3, "y": -33.55, "z": -65.59 }, "right_index": { "x": 314.67, "y": -54.07, "z": 90.29 }, "left_thumb": { "x": -274.06, "y": -13.71, "z": -64.15 }, "right_thumb": { "x": 300.12, "y": -35.31, "z": 88.72 }, "left_hip": { "x": -115.02, "y": 2.38, "z": 4.4 }, "right_hip": { "x": 103.01, "y": -2.17, "z": -3.96 }, "left_knee": { "x": -121.66, "y": -201.16, "z": -177.04 }, "right_knee": { "x": 132.03, "y": -280.61, "z": -27.79 }, "left_ankle": { "x": -152.07, "y": -487.87, "z": -65.35 }, "right_ankle": { "x": 247.72, "y": -615.33, "z": 104.56 }, "left_heel": { "x": -153.99, "y": -533.7, "z": -19.78 }, "right_heel": { "x": 324.09, "y": -692.33, "z": 97.83 }, "left_foot_index": { "x": -40.27, "y": -666.64, "z": -224.64 }, "right_foot_index": { "x": 313.86, "y": -745.36, "z": -53.34 } } }]
+            };
+            loadMotionData(embedded);
+        }
+
+        function loadMotionData(data) {
+            motionData = data;
+            document.getElementById('totalFrames').textContent = data.frames.length;
+            document.getElementById('markerCount').textContent = data.markers.length;
+            document.getElementById('frameSlider').max = data.frames.length - 1;
+            document.getElementById('status').textContent = 'Data Loaded';
+
+            createMarkers();
+            updateFrame(0);
+        }
+
+        function createMarkers() {
+            // Clear existing
+            Object.values(markerMeshes).forEach(mesh => scene.remove(mesh));
+            boneMeshes.forEach(mesh => scene.remove(mesh));
+            markerMeshes = {};
+            boneMeshes = [];
+
+            // Create marker spheres
+            const markerGeometry = new THREE.SphereGeometry(8, 16, 16);
+
+            motionData.markers.forEach(markerName => {
+                const material = new THREE.MeshStandardMaterial({
+                    color: getMarkerColor(markerName),
+                    emissive: getMarkerColor(markerName),
+                    emissiveIntensity: 0.3,
+                    roughness: 0.3,
+                    metalness: 0.7
+                });
+                const mesh = new THREE.Mesh(markerGeometry, material);
+                mesh.castShadow = true;
+                scene.add(mesh);
+                markerMeshes[markerName] = mesh;
+            });
+        }
+
+        function getMarkerColor(markerName) {
+            if (markerName.includes('eye') || markerName.includes('nose') || markerName.includes('mouth') || markerName.includes('ear')) {
+                return 0xff6b9d;
+            } else if (markerName.includes('shoulder') || markerName.includes('hip')) {
+                return 0x4fc3f7;
+            } else if (markerName.includes('elbow') || markerName.includes('wrist') || markerName.includes('hand') || markerName.includes('thumb') || markerName.includes('index') || markerName.includes('pinky')) {
+                return 0xffa726;
+            } else if (markerName.includes('knee') || markerName.includes('ankle') || markerName.includes('heel') || markerName.includes('foot')) {
+                return 0x66bb6a;
+            }
+            return 0xffffff;
+        }
+
+        function updateFrame(frameIndex) {
+            if (!motionData || frameIndex >= motionData.frames.length) return;
+
+            currentFrame = frameIndex;
+            const frame = motionData.frames[frameIndex];
+
+            // Update markers
+            Object.keys(frame.markers).forEach(markerName => {
+                if (markerMeshes[markerName]) {
+                    const pos = frame.markers[markerName];
+                    markerMeshes[markerName].position.set(pos.x, pos.y, pos.z);
+                }
+            });
+
+            // Update bones
+            updateBones(frame.markers);
+
+            document.getElementById('frameDisplay').textContent = frameIndex + 1;
+            document.getElementById('frameSlider').value = frameIndex;
+        }
+
+        function updateBones(markers) {
+            boneMeshes.forEach(mesh => scene.remove(mesh));
+            boneMeshes = [];
+
+            boneConnections.forEach(([start, end]) => {
+                if (markers[start] && markers[end]) {
+                    const startPos = new THREE.Vector3(markers[start].x, markers[start].y, markers[start].z);
+                    const endPos = new THREE.Vector3(markers[end].x, markers[end].y, markers[end].z);
+
+                    const direction = new THREE.Vector3().subVectors(endPos, startPos);
+                    const length = direction.length();
+
+                    const geometry = new THREE.CylinderGeometry(3, 3, length, 8);
+                    const material = new THREE.MeshStandardMaterial({
+                        color: 0x667eea,
+                        emissive: 0x667eea,
+                        emissiveIntensity: 0.2,
+                        roughness: 0.5,
+                        metalness: 0.5
+                    });
+                    const bone = new THREE.Mesh(geometry, material);
+
+                    bone.position.copy(startPos).add(direction.multiplyScalar(0.5));
+                    bone.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction.normalize());
+
+                    scene.add(bone);
+                    boneMeshes.push(bone);
+                }
+            });
+        }
+
+        function animate(time = 0) {
+            requestAnimationFrame(animate);
+
+            if (isPlaying && motionData) {
+                const deltaTime = (time - lastTime) * playbackSpeed;
+                if (deltaTime > 1000 / 90) {
+                    lastTime = time;
+                    currentFrame = (currentFrame + 1) % motionData.frames.length;
+                    updateFrame(currentFrame);
+                }
+            }
+
+            // FPS counter
+            frameCount++;
+            if (time - lastFpsUpdate > 1000) {
+                document.getElementById('fps').textContent = frameCount;
+                frameCount = 0;
+                lastFpsUpdate = time;
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        function setupEventListeners() {
+            document.getElementById('fileInput').addEventListener('change', (e) => {
+                const file = e.target.files[0];
+                if (file) {
+                    const reader = new FileReader();
+                    reader.onload = (event) => {
+                        try {
+                            const data = JSON.parse(event.target.result);
+                            loadMotionData(data);
+                        } catch (err) {
+                            alert('Error parsing JSON: ' + err.message);
+                        }
+                    };
+                    reader.readAsText(file);
+                }
+            });
+
+            document.getElementById('playBtn').addEventListener('click', () => {
+                isPlaying = true;
+                document.getElementById('status').textContent = 'Playing';
+            });
+
+            document.getElementById('pauseBtn').addEventListener('click', () => {
+                isPlaying = false;
+                document.getElementById('status').textContent = 'Paused';
+            });
+
+            document.getElementById('resetBtn').addEventListener('click', () => {
+                currentFrame = 0;
+                updateFrame(0);
+                isPlaying = false;
+                document.getElementById('status').textContent = 'Reset';
+            });
+
+            document.getElementById('frameSlider').addEventListener('input', (e) => {
+                updateFrame(parseInt(e.target.value));
+            });
+
+            document.getElementById('speedSlider').addEventListener('input', (e) => {
+                playbackSpeed = parseFloat(e.target.value);
+                document.getElementById('speedDisplay').textContent = playbackSpeed.toFixed(1);
+            });
+
+            document.getElementById('showMarkers').addEventListener('change', (e) => {
+                Object.values(markerMeshes).forEach(mesh => {
+                    mesh.visible = e.target.checked;
+                });
+            });
+
+            document.getElementById('showBones').addEventListener('change', (e) => {
+                boneMeshes.forEach(mesh => {
+                    mesh.visible = e.target.checked;
+                });
+            });
+
+            document.getElementById('showGrid').addEventListener('change', (e) => {
+                gridHelper.visible = e.target.checked;
+            });
+
+            window.addEventListener('resize', () => {
+                camera.aspect = window.innerWidth / window.innerHeight;
+                camera.updateProjectionMatrix();
+                renderer.setSize(window.innerWidth, window.innerHeight);
+            });
+        }
+
+        init();
+    </script>
+</body>
+
+</html>

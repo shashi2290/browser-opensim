@@ -1,0 +1,383 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>OpenSim Kinematics Viewer</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: #e0e0e0;
+            overflow: hidden;
+        }
+
+        #container { width: 100vw; height: 100vh; position: relative; }
+        #canvas { width: 100%; height: 100%; display: block; outline: none;}
+
+        /* --- Left Controls --- */
+        #controls {
+            position: absolute; top: 20px; left: 20px;
+            background: rgba(255, 255, 255, 0.9);
+            padding: 20px; border-radius: 8px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.2);
+            width: 280px; backdrop-filter: blur(5px);
+            z-index: 10;
+        }
+        h2 { margin-bottom: 15px; color: #333; font-size: 16px; text-transform: uppercase; letter-spacing: 1px; }
+        .control-group { margin-bottom: 12px; }
+        label { display: block; margin-bottom: 5px; color: #555; font-size: 12px; font-weight: 600; }
+        input[type="file"] { width: 100%; font-size: 11px; }
+        input[type="range"] { width: 100%; cursor: pointer; }
+        button {
+            width: 100%; padding: 8px; background: #4a90e2; color: white;
+            border: none; border-radius: 4px; cursor: pointer; font-size: 13px;
+            font-weight: 600; margin-top: 5px;
+        }
+        button:hover { background: #357abd; }
+        button:disabled { background: #ccc; cursor: default; }
+
+        /* --- Right Data Panel --- */
+        #data-panel {
+            position: absolute; top: 20px; right: 20px; bottom: 20px;
+            width: 320px;
+            background: rgba(255, 255, 255, 0.9);
+            border-radius: 8px;
+            box-shadow: -4px 0 15px rgba(0,0,0,0.2);
+            backdrop-filter: blur(5px);
+            display: flex; flex-direction: column;
+            z-index: 10;
+        }
+        
+        #data-header {
+            padding: 15px; border-bottom: 1px solid #ddd;
+            font-weight: bold; color: #333;
+            display: flex; justify-content: space-between; align-items: center;
+        }
+
+        #data-content {
+            flex: 1; overflow-y: auto; padding: 10px;
+            font-family: 'Consolas', 'Monaco', monospace;
+            font-size: 11px;
+        }
+
+        /* Scrollbar styling */
+        #data-content::-webkit-scrollbar { width: 6px; }
+        #data-content::-webkit-scrollbar-thumb { background: #ccc; border-radius: 3px; }
+
+        .joint-row {
+            display: flex; justify-content: space-between; align-items: center;
+            padding: 6px 0; border-bottom: 1px solid #eee;
+        }
+        .joint-name { font-weight: bold; color: #444; width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .joint-vals { display: flex; gap: 5px; width: 60%; justify-content: flex-end; }
+        .val-box {
+            background: #f0f0f0; padding: 2px 5px; border-radius: 3px;
+            min-width: 45px; text-align: right; color: #0066cc;
+        }
+        .val-label { color: #999; margin-right: 2px; }
+
+        /* --- Loading & Footer --- */
+        #loading {
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            background: white; padding: 20px 40px; border-radius: 8px;
+            box-shadow: 0 0 20px rgba(0,0,0,0.2); display: none; text-align: center;
+            font-weight: bold; color: #4a90e2; pointer-events: none;
+        }
+        #footer {
+            position: absolute; bottom: 10px; left: 20px;
+            color: #777; font-size: 11px; pointer-events: none;
+        }
+    </style>
+</head>
+
+<body>
+    <div id="container">
+        <canvas id="canvas"></canvas>
+
+        <!-- Left Controls -->
+        <div id="controls">
+            <h2>⚙️ Controls</h2>
+            <div class="control-group">
+                <label>Load GLB File</label>
+                <input type="file" id="fileInput" accept=".glb,.gltf">
+            </div>
+            <div class="control-group">
+                <label>Speed: <span id="speedValue">1.0x</span></label>
+                <input type="range" id="speedSlider" min="0.0" max="2.0" step="0.1" value="1">
+            </div>
+            <div class="control-group">
+                <label>Timeline</label>
+                <input type="range" id="timeSlider" min="0" max="100" step="0.1" value="0" disabled>
+            </div>
+            <div class="control-group">
+                <button id="playPause" disabled>▶ Play</button>
+            </div>
+            <div class="control-group" style="display:flex; gap:10px;">
+                <label style="cursor:pointer;"><input type="checkbox" id="showGrid" checked> Grid</label>
+                <label style="cursor:pointer;"><input type="checkbox" id="showAxes" checked> Axes</label>
+                <label style="cursor:pointer;"><input type="checkbox" id="showSkeleton" checked> Skeleton</label>
+            </div>
+        </div>
+
+        <!-- Right Data Panel -->
+        <div id="data-panel">
+            <div id="data-header">
+                <span>📊 Joint Angles (Deg)</span>
+                <span id="time-display">0.00s</span>
+            </div>
+            <div id="data-content">
+                <div style="text-align:center; color:#999; margin-top:20px;">
+                    Load a model to see data
+                </div>
+            </div>
+        </div>
+
+        <div id="loading">Loading...</div>
+        <div id="footer">Rotate: Left Click | Pan: Right Click | Zoom: Scroll</div>
+    </div>
+
+    <!-- Three.js Libraries -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+
+    <script>
+        let scene, camera, renderer, controls;
+        let model, mixer, clock;
+        let grid, axes, skeletonHelper;
+        let isPlaying = false;
+        let animationDuration = 0;
+        let trackedJoints = []; // Stores references to joint nodes
+
+        // DOM Elements
+        const dataContent = document.getElementById('data-content');
+        const timeDisplay = document.getElementById('time-display');
+        const timeSlider = document.getElementById('timeSlider');
+
+        function init() {
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color("#f0f0f5");
+
+            // Camera setup
+            camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.01, 100);
+            camera.position.set(3, 2, 4);
+
+            // Renderer
+            renderer = new THREE.WebGLRenderer({ canvas: document.getElementById('canvas'), antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.shadowMap.enabled = true;
+            renderer.outputEncoding = THREE.sRGBEncoding;
+
+            // Lighting
+            const hemiLight = new THREE.HemisphereLight(0xffffff, 0x444444);
+            hemiLight.position.set(0, 20, 0);
+            scene.add(hemiLight);
+
+            const dirLight = new THREE.DirectionalLight(0xffffff);
+            dirLight.position.set(3, 10, 10);
+            dirLight.castShadow = true;
+            scene.add(dirLight);
+
+            // Helpers
+            grid = new THREE.GridHelper(10, 10);
+            scene.add(grid);
+            axes = new THREE.AxesHelper(1);
+            scene.add(axes);
+
+            // Orbit Controls
+            controls = new THREE.OrbitControls(camera, renderer.domElement);
+            controls.target.set(0, 1, 0);
+            controls.update();
+
+            clock = new THREE.Clock();
+
+            setupEventListeners();
+            animate();
+        }
+
+        function setupEventListeners() {
+            document.getElementById('fileInput').addEventListener('change', loadModel);
+            
+            const speedSlider = document.getElementById('speedSlider');
+            speedSlider.addEventListener('input', (e) => {
+                document.getElementById('speedValue').textContent = e.target.value + 'x';
+                if (mixer) mixer.timeScale = parseFloat(e.target.value);
+            });
+
+            const playBtn = document.getElementById('playPause');
+            playBtn.addEventListener('click', () => {
+                if(!mixer) return;
+                isPlaying = !isPlaying;
+                playBtn.textContent = isPlaying ? '⏸ Pause' : '▶ Play';
+                mixer.timeScale = isPlaying ? parseFloat(speedSlider.value) : 0;
+            });
+
+            timeSlider.addEventListener('input', (e) => {
+                if(mixer) {
+                    isPlaying = false;
+                    document.getElementById('playPause').textContent = '▶ Play';
+                    mixer.timeScale = 0;
+                    // Seek
+                    mixer.setTime(parseFloat(e.target.value));
+                    updateDataPanel(); // Manual update on seek
+                }
+            });
+
+            document.getElementById('showGrid').addEventListener('change', e => grid.visible = e.target.checked);
+            document.getElementById('showAxes').addEventListener('change', e => axes.visible = e.target.checked);
+            document.getElementById('showSkeleton').addEventListener('change', e => {
+                if(skeletonHelper) skeletonHelper.visible = e.target.checked;
+            });
+
+            window.addEventListener('resize', onWindowResize);
+        }
+
+        function loadModel(e) {
+            const file = e.target.files[0];
+            if (!file) return;
+
+            document.getElementById('loading').style.display = 'block';
+            const reader = new FileReader();
+            reader.readAsArrayBuffer(file);
+
+            reader.onload = function(event) {
+                const loader = new THREE.GLTFLoader();
+                loader.parse(event.target.result, '', (gltf) => {
+                    if (model) scene.remove(model);
+                    if (skeletonHelper) scene.remove(skeletonHelper);
+                    
+                    model = gltf.scene;
+                    scene.add(model);
+
+                    // Add Skeleton Helper
+                    skeletonHelper = new THREE.SkeletonHelper(model);
+                    skeletonHelper.visible = document.getElementById('showSkeleton').checked;
+                    scene.add(skeletonHelper);
+
+                    // Animation Setup
+                    if (gltf.animations && gltf.animations.length) {
+                        mixer = new THREE.AnimationMixer(model);
+                        const action = mixer.clipAction(gltf.animations[0]);
+                        action.play();
+                        
+                        animationDuration = gltf.animations[0].duration;
+                        timeSlider.max = animationDuration;
+                        timeSlider.disabled = false;
+                        
+                        document.getElementById('playPause').disabled = false;
+                        document.getElementById('playPause').click(); // Auto play
+                    }
+
+                    // Identify Joints for Data Panel
+                    initDataPanel(model);
+
+                    document.getElementById('loading').style.display = 'none';
+                });
+            };
+        }
+
+        function initDataPanel(sceneModel) {
+            trackedJoints = [];
+            dataContent.innerHTML = ''; // Clear previous
+
+            // Find all nodes starting with "J_" (from our converter script)
+            sceneModel.traverse((node) => {
+                if (node.isObject3D && node.name.startsWith("J_")) {
+                    trackedJoints.push(node);
+                }
+            });
+
+            // If no J_ nodes found, fallback to all Bones
+            if(trackedJoints.length === 0) {
+                sceneModel.traverse((node) => {
+                    if(node.isBone) trackedJoints.push(node);
+                });
+            }
+
+            // Create HTML rows for each joint
+            trackedJoints.forEach((joint, index) => {
+                // Strip "J_" prefix for display
+                const displayName = joint.name.replace(/^J_/, '');
+                
+                const row = document.createElement('div');
+                row.className = 'joint-row';
+                row.innerHTML = `
+                    <div class="joint-name" title="${displayName}">${displayName}</div>
+                    <div class="joint-vals">
+                        <span class="val-label">X</span><div id="val-x-${index}" class="val-box">0</div>
+                        <span class="val-label">Y</span><div id="val-y-${index}" class="val-box">0</div>
+                        <span class="val-label">Z</span><div id="val-z-${index}" class="val-box">0</div>
+                    </div>
+                `;
+                dataContent.appendChild(row);
+            });
+        }
+
+        function updateDataPanel() {
+            if(!mixer) return;
+
+            // 1. Update Time Display
+            const time = mixer.time % animationDuration;
+            timeDisplay.textContent = time.toFixed(2) + 's';
+            if(isPlaying) timeSlider.value = time;
+
+            // 2. Update Joint Values
+            // We must update the matrix world to get the latest animation frame values
+            model.updateMatrixWorld(true);
+
+            trackedJoints.forEach((joint, index) => {
+                // Get Local Rotation (relative to parent)
+                // Note: OpenSim GUI shows values in Degrees
+                const euler = new THREE.Euler().setFromQuaternion(joint.quaternion, 'XYZ');
+                
+                // Convert Radians to Degrees
+                const x = THREE.MathUtils.radToDeg(euler.x).toFixed(1);
+                const y = THREE.MathUtils.radToDeg(euler.y).toFixed(1);
+                const z = THREE.MathUtils.radToDeg(euler.z).toFixed(1);
+
+                // Update DOM (Efficiently)
+                const elX = document.getElementById(`val-x-${index}`);
+                const elY = document.getElementById(`val-y-${index}`);
+                const elZ = document.getElementById(`val-z-${index}`);
+                
+                // Optimization: only update if changed significantly could be added here
+                if(elX) elX.textContent = x;
+                if(elY) elY.textContent = y;
+                if(elZ) elZ.textContent = z;
+                
+                // Highlight active axes (simple visual cue)
+                const threshold = 0.1;
+                elX.style.fontWeight = Math.abs(x) > threshold ? 'bold' : 'normal';
+                elY.style.fontWeight = Math.abs(y) > threshold ? 'bold' : 'normal';
+                elZ.style.fontWeight = Math.abs(z) > threshold ? 'bold' : 'normal';
+            });
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const delta = clock.getDelta();
+
+            if (mixer && isPlaying) {
+                mixer.update(delta);
+                // Loop check
+                if (mixer.time >= animationDuration) mixer.setTime(0);
+            }
+
+            if (mixer) updateDataPanel();
+            
+            controls.update();
+            renderer.render(scene, camera);
+        }
+
+        init();
+    </script>
+</body>
+</html>
